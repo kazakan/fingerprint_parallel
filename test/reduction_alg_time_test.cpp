@@ -8,7 +8,6 @@
 #include "ocl_core_src.hpp"
 #include "random_case_generator.hpp"
 
-
 using namespace fingerprint_parallel::core;
 
 int main(void) {
@@ -24,7 +23,6 @@ int main(void) {
 
     cl::Program::Sources sources;
     sources.push_back(ocl_src_statics);
-cl:;
     cl::Program program = cl::Program(ocl_info.ctx_, sources);
 
     cl_int err = program.build(ocl_info.devices_);
@@ -64,13 +62,12 @@ cl:;
         if (err) throw OclKernelEnqueueError(err);
 
         e.wait();
-        
+
         cl_ulong start = 0, end = 0;
         e.getProfilingInfo(CL_PROFILING_COMMAND_START, &start);
         e.getProfilingInfo(CL_PROFILING_COMMAND_END, &end);
 
         total_time += (cl_double)(end - start) * (cl_double)(1e-06);
-        
     }
 
     DLOG("%llf ms total.", total_time);

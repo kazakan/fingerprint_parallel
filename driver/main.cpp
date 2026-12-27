@@ -3,10 +3,14 @@
 
 #include <FreeImage.h>
 
+#include <filesystem>
 #include <memory>
+#include <vector>
 
 #include "ImgTransform.hpp"
+#include "Matcher.hpp"
 #include "MatrixBuffer.hpp"
+#include "Minutiae.hpp"
 #include "MinutiaeDetector.hpp"
 #include "OclInfo.hpp"
 #include "ScalarBuffer.hpp"
@@ -26,11 +30,11 @@ string readFile(string path) {
                   (istreambuf_iterator<char>()));
 }
 
-unique_ptr<MatrixBuffer<BYTE>> preprocess(Img& img, OclInfo& ocl_info,
-                                          ImgTransform& img_transformer,
-                                          ImgStatics& img_statics,
-                                          MinutiaeDetector& detector,
-                                          const string& resultPrefix = "") {
+vector<Minutiae> preprocess(Img& img, OclInfo& ocl_info,
+                            ImgTransform& img_transformer,
+                            ImgStatics& img_statics, MinutiaeDetector& detector,
+                            const string& resultPrefix = "",
+                            bool save = false) {
     cl::ImageFormat imgFormat(CL_RGBA, CL_UNSIGNED_INT8);
     unique_ptr<MatrixBuffer<BYTE>> mainBuffer =
         make_unique<MatrixBuffer<BYTE>>(img.width(), img.height());
@@ -51,24 +55,33 @@ unique_ptr<MatrixBuffer<BYTE>> preprocess(Img& img, OclInfo& ocl_info,
     img_transformer.copy(tmpBuffer, *mainBuffer);
 
     mainBuffer->to_host();
-    Img resultGray(*mainBuffer);
-    resultGray.save_image(resultPrefix + "resultGray.png");
+
+    if (save) {
+        Img resultGray(*mainBuffer);
+        resultGray.save_image(resultPrefix + "resultGray.png");
+    }
 
     // negate
 
     img_transformer.negate(*mainBuffer, tmpBuffer);
     img_transformer.copy(tmpBuffer, *mainBuffer);
     mainBuffer->to_host();
-    Img resultNegate(*mainBuffer);
-    resultNegate.save_image(resultPrefix + "resultNegate.png");
+
+    if (save) {
+        Img resultNegate(*mainBuffer);
+        resultNegate.save_image(resultPrefix + "resultNegate.png");
+    }
 
     // gaussian filter
     img_transformer.gaussian_filter(*mainBuffer, tmpBuffer);
     img_transformer.copy(tmpBuffer, *mainBuffer);
 
     mainBuffer->to_host();
-    Img resultGaussian(*mainBuffer);
-    resultGaussian.save_image(resultPrefix + "resultGaussian.png");
+
+    if (save) {
+        Img resultGaussian(*mainBuffer);
+        resultGaussian.save_image(resultPrefix + "resultGaussian.png");
+    }
 
     // normalize
     ScalarBuffer<float> mean;
@@ -84,8 +97,11 @@ unique_ptr<MatrixBuffer<BYTE>> preprocess(Img& img, OclInfo& ocl_info,
     img_transformer.copy(tmpBuffer, *mainBuffer);
 
     mainBuffer->to_host();
-    Img resultNormalize(*mainBuffer);
-    resultNormalize.save_image(resultPrefix + "resultNormalize.png");
+
+    if (save) {
+        Img resultNormalize(*mainBuffer);
+        resultNormalize.save_image(resultPrefix + "resultNormalize.png");
+    }
 
     // dynamic thresholding
     // img_transformer.applyDynamicThresholding(*mainBuffer, tmpBuffer,
@@ -100,16 +116,22 @@ unique_ptr<MatrixBuffer<BYTE>> preprocess(Img& img, OclInfo& ocl_info,
     img_transformer.copy(tmpBuffer, *mainBuffer);
 
     mainBuffer->to_host();
-    Img resultBinarize(*mainBuffer);
-    resultBinarize.save_image(resultPrefix + "resultBinarize.png");
+
+    if (save) {
+        Img resultBinarize(*mainBuffer);
+        resultBinarize.save_image(resultPrefix + "resultBinarize.png");
+    }
 
     // thinning
     img_transformer.thinning8(*mainBuffer, tmpBuffer);
     img_transformer.copy(tmpBuffer, *mainBuffer);
 
     mainBuffer->to_host();
-    Img resultThinning(*mainBuffer);
-    resultThinning.save_image(resultPrefix + "resultThinning.png");
+
+    if (save) {
+        Img resultThinning(*mainBuffer);
+        resultThinning.save_image(resultPrefix + "resultThinning.png");
+    }
 
     // cross number
     detector.apply_cross_number(*mainBuffer, tmpBuffer);
@@ -121,6 +143,8 @@ unique_ptr<MatrixBuffer<BYTE>> preprocess(Img& img, OclInfo& ocl_info,
     tmpBuffer.to_host();
 
     Img resultCrossNumber(tmpBuffer);
+
+    vector<Minutiae> minutiaes;
 
     for (int i = 0; i < tmpBuffer.size(); ++i) {
         BYTE val = tmpBuffer.data()[i];
@@ -145,6 +169,12 @@ unique_ptr<MatrixBuffer<BYTE>> preprocess(Img& img, OclInfo& ocl_info,
                 resultCrossNumber.data()[i * 4 + 3] = 255;
             }
 
+            if (val == 3 || val == 4) {
+                minutiaes.push_back(
+                    Minutiae{static_cast<int16_t>(i % img.width()),
+                             static_cast<int16_t>(i / img.height()), val});
+            }
+
         } else {
             tmpBuffer.data()[i] = 0;
         }
@@ -152,18 +182,17 @@ unique_ptr<MatrixBuffer<BYTE>> preprocess(Img& img, OclInfo& ocl_info,
 
     resultCrossNumber.save_image(resultPrefix + "resultCrossNumber.png");
 
-    return mainBuffer;
+    return minutiaes;
 }
 
-void run1() {
-    string pathPrefix = "./data/DB1_B/";
+void run(vector<pair<string, string>> path_pairs, ofstream& write_file) {
     cl_int err = 0;
     FreeImage_Initialise(true);
 
     // Show opencl information
-    OclInfo::showPlatformInfos();
+    // OclInfo::showPlatformInfos();
 
-    LOG("Running");
+    // LOG("Running");
 
     // init opencl
     OclInfo ocl_info = OclInfo::init_opencl();
@@ -173,58 +202,33 @@ void run1() {
     ImgTransform img_transformer(ocl_info);
     ImgStatics img_statics(ocl_info);
     MinutiaeDetector detector(ocl_info);
+    Matcher matcher(ocl_info);
 
     LOG("kernel loaded");
 
     // load image
-    Img img1(pathPrefix + "101_3.tif");
-    Img img2(pathPrefix + "101_4.tif");
+    for (const pair<string, string>& path_pair : path_pairs) {
+        Img img1(path_pair.first);
+        Img img2(path_pair.second);
 
-    LOG("Image loaded");
+        LOG("Image loaded");
 
-    unique_ptr<MatrixBuffer<BYTE>> buffer1 = preprocess(
-        img1, ocl_info, img_transformer, img_statics, detector, "img1_");
-    unique_ptr<MatrixBuffer<BYTE>> buffer2 = preprocess(
-        img2, ocl_info, img_transformer, img_statics, detector, "img2_");
+        vector<Minutiae> minutiaes1 = preprocess(
+            img1, ocl_info, img_transformer, img_statics, detector, "img1_");
+        vector<Minutiae> minutiaes2 = preprocess(
+            img2, ocl_info, img_transformer, img_statics, detector, "img2_");
 
-    LOG("Image Preprocessed");
+        LOG("Image Preprocessed");
 
-    FreeImage_DeInitialise();
-}
+        float prob = matcher.matchAlg2_cpu_backend(minutiaes1, minutiaes2);
 
-void identicalRun() {
-    string pathPrefix = "./data/DB1_B/";
-    cl_int err = 0;
-    FreeImage_Initialise(true);
+        LOG("Matching prob %f", prob);
 
-    // Show opencl information
-    OclInfo::showPlatformInfos();
-
-    LOG("Running");
-
-    // init opencl
-    OclInfo ocl_info = OclInfo::init_opencl();
-    DLOG("Opencl initialized");
-
-    // init kernels
-    ImgTransform img_transformer(ocl_info);
-    ImgStatics img_statics(ocl_info);
-    MinutiaeDetector detector(ocl_info);
-
-    LOG("kernel loaded");
-
-    // load image
-    Img img1(pathPrefix + "101_3.tif");
-    Img img2(pathPrefix + "101_4.tif");
-
-    LOG("Image loaded");
-
-    unique_ptr<MatrixBuffer<BYTE>> buffer1 = preprocess(
-        img1, ocl_info, img_transformer, img_statics, detector, "img1_");
-    unique_ptr<MatrixBuffer<BYTE>> buffer2 = preprocess(
-        img2, ocl_info, img_transformer, img_statics, detector, "img2_");
-
-    LOG("Image Preprocessed");
+        if (write_file.is_open()) {
+            write_file << path_pair.first << " " << path_pair.second << " "
+                       << prob << std::endl;
+        }
+    }
 
     FreeImage_DeInitialise();
 }
@@ -236,7 +240,30 @@ void identicalRun() {
 int main(int argc, char** argv) {
     cout << argv[0] << endl;
 
-    // fingerprint_parallel::driver::identicalRun();
-    fingerprint_parallel::driver::run1();
+    string pathPrefix = "./data/DB1_B/";
+    string filePath = "test.txt";
+
+    vector<std::string> file_names;
+
+    vector<pair<string, string>> image_name_pairs;
+
+    for (const auto& entry : std::filesystem::directory_iterator(pathPrefix)) {
+        file_names.push_back(entry.path().string());
+    }
+
+    for (const string& path1 : file_names) {
+        for (const string& path2 : file_names) {
+            image_name_pairs.push_back({path1, path2});
+        }
+    }
+
+    ofstream write_file(filePath.data());
+
+    fingerprint_parallel::driver::run(image_name_pairs, write_file);
+
+    if (write_file.is_open()) {
+        write_file.close();
+    }
+
     return 0;
 }

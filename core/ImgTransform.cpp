@@ -288,7 +288,6 @@ void ImgTransform::thinning8(MatrixBuffer<uint8_t> &src,
         output.copy_buffer(input);
 
     } while (!done && (loopCnt++ < maxLoop));
-    DLOG("LOOP %d : ", loopCnt);
 
     // copy output to dst
     output.copy_buffer(dst);
